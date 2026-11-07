@@ -38,6 +38,21 @@ namespace SMEngine
             msg.AppendLine("Image size: " + engine.Settings.quality);
             msg.AppendLine("Time between images: " + engine.getTimeSinceLast());
             msg.AppendLine("Exceptions raised: " + engine.ExceptionsRaised);
+            msg.AppendLine("Throttled: " + SmugMug.NET.SmugMugAPI.ThrottledCount + " times");
+            msg.AppendLine("index phases: albums " + engine.AlbumListSeconds.ToString("0.0") + " s, images " + engine.ImageFetchSeconds.ToString("0.0") + " s");
+            msg.AppendLine("api time (all threads): http " + SmugMug.NET.SmugMugAPI.HttpSeconds.ToString("0.0") + " s, parse " + SmugMug.NET.SmugMugAPI.ParseSeconds.ToString("0.0") + " s, data " + SmugMug.NET.SmugMugAPI.ResponseMegabytes.ToString("0.0") + " MB");
+            if (engine.IndexLoading)
+            {
+                msg.AppendLine("index loading: " + engine.IndexLoadSeconds.ToString("0.0") + " seconds so far");
+            }
+            else if (engine.IndexLoadSeconds >= 0)
+            {
+                msg.AppendLine("index loaded in " + engine.IndexLoadSeconds.ToString("0.0") + " seconds");
+            }
+            else
+            {
+                msg.AppendLine("index: not loaded yet");
+            }
             msg.AppendLine("Reloaded albums: " + engine.RestartCounter + " times.");
             msg.AppendLine("Image cache expires: " + (engine.CacheExpiresAtUtc.HasValue
                 ? engine.CacheExpiresAtUtc.Value.ToLocalTime().ToString("g")

@@ -146,15 +146,20 @@ namespace SMEngine
                     engine.doException("images is null!");
                 }
                 Debug.WriteLine("loaded " + images.AlbumImages.Count() + " images from album " + a.Name);
+                int missingSizes = 0;
                 Parallel.ForEach(images.AlbumImages,
                     new ParallelOptions { MaxDegreeOfParallelism = 4 },
                     i =>
                     {
-                        var imageSizes = images.ImageSizes.Where(x => x.Key.Contains(i.ImageKey));
-                        var imageSize = imageSizes.First().Value.ImageSizes;
-                        if (imageSize == null || i == null)
+                        // Skip just this image if its size block is missing; throwing here would
+                        // abort the rest of the album (the Parallel loop stops scheduling new items).
+                        if (i == null) return;
+                        var sizeEntry = images.ImageSizes.FirstOrDefault(x => x.Key.Contains(i.ImageKey)).Value;
+                        var imageSize = sizeEntry?.ImageSizes;
+                        if (imageSize == null)
                         {
-                            throw new Exception("null imagesize");
+                            Interlocked.Increment(ref missingSizes);
+                            return;
                         }
                         var imageUrl = GetBestImageUrl(engine, imageSize);
                         bool isVideo = false;
@@ -181,7 +186,7 @@ namespace SMEngine
                                 else { isVideo = false; videoSource = imageUrl; }
                             }
                         }
-                        if (imageSizes != null && i.ImageKey != null)
+                        if (i.ImageKey != null)
                         {
                             lock (engine.ImageDictionary)
                             {
@@ -217,10 +222,17 @@ namespace SMEngine
                             }
                         }
                     });
+                if (missingSizes > 0)
+                {
+                    Debug.WriteLine($"album {a.Name}: {missingSizes} of {images.AlbumImages.Count()} images had no size data and were skipped");
+                }
             }
             catch (Exception ex)
             {
-                Debug.WriteLine(ex.Message);
+                // Any failure here drops the whole album from the index. Surface it (it counts toward
+                // "Exceptions raised" on the stats page) instead of only writing to Debug output.
+                engine.doException($"album {a.Name} failed to index: {ex.Message}");
+                Debug.WriteLine($"album {a.Name} failed to index: {ex}");
             }
         }
     }

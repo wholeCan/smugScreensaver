@@ -1230,6 +1230,7 @@ namespace SMEngine
                 _imageDictionary.Clear();
             }
             var cancellationToken = _cancellationTokenSource.Token;
+            List<Album> albumsToLoad;
             if (Settings.load_all)
             {
                 List<Album> shuffledAlbums;
@@ -1241,63 +1242,74 @@ namespace SMEngine
                     }
                 }
 
-                System.Diagnostics.Stopwatch sw = new System.Diagnostics.Stopwatch();
-                sw.Start();
-                Parallel.ForEach(
-                    shuffledAlbums,
-                       new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancellationToken },
-                    a =>
-                  {
-                      if (cancellationToken.IsCancellationRequested)
-                      {
-                          return;
-                      }
-                      else if (Settings.excludedFolders.Any(kw =>
-                          getFolder(a).IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0))
-                      {
-                          logMsg($"Skipping excluded folder: {getFolder(a)}");
-                      }
-                      else
-                      {
-                          try
-                          {
-                              if (!IsConfigurationMode)
-                              {
-                                  LoadImagesAsync(a, false).GetAwaiter().GetResult();
-                              }
-                          }
-                          catch (Exception ex)
-                          {
-                              doException(ex.Message);
-                              logMsg($"Parallel loadImages failed: {ex.Message}");
-                          }
-                      }
-                  });
-
-                logMsg($"Time to load all albums: {sw.ElapsedMilliseconds} milliseconds");
+                // Excluded folders only apply in load-all mode.
+                albumsToLoad = new List<Album>(shuffledAlbums.Count);
+                foreach (var a in shuffledAlbums)
+                {
+                    if (Settings.excludedFolders.Any(kw =>
+                        getFolder(a).IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0))
+                    {
+                        logMsg($"Skipping excluded folder: {getFolder(a)}");
+                        continue;
+                    }
+                    albumsToLoad.Add(a);
+                }
             }
             else
             {
                 //we are loading only selected albums, based on configuration!
-                Album a = null;
-                if (GalleryTable.Rows.Count > 0)
+                albumsToLoad = new List<Album>();
+                for (int i = 0; i < GalleryTable.Rows.Count; i++)
                 {
-                    for (int i = 0; i < GalleryTable.Rows.Count; i++)
+                    var cat = GalleryTable.Rows[i].ItemArray[0].ToString();
+                    var gal = GalleryTable.Rows[i].ItemArray[1].ToString();
+                    Album a;
+                    lock (_allAlbumsLock)
                     {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        var cat = GalleryTable.Rows[i].ItemArray[0].ToString();
-                        var gal = GalleryTable.Rows[i].ItemArray[1].ToString();
-                        lock (_allAlbumsLock)
-                        {
-                            a = _allAlbums.FirstOrDefault(x => getFolder(x) == cat && x.Name == gal);
-                        }
-                        if (a != null)
-                        {
-                            LoadImagesAsync(a, false).GetAwaiter().GetResult();//load single album from gallery.
-                        }
+                        a = _allAlbums.FirstOrDefault(x => getFolder(x) == cat && x.Name == gal);
+                    }
+                    if (a != null)
+                    {
+                        albumsToLoad.Add(a);
                     }
                 }
             }
+
+            // Both modes fetch album image lists concurrently, bounded so we don't flood the API.
+            var sw = Stopwatch.StartNew();
+            Parallel.ForEach(
+                albumsToLoad,
+                new ParallelOptions { MaxDegreeOfParallelism = MaxConcurrentAlbumLoads, CancellationToken = cancellationToken },
+                a =>
+                {
+                    try
+                    {
+                        if (!IsConfigurationMode)
+                        {
+                            LoadImagesAsync(a, false).GetAwaiter().GetResult();
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        doException(ex.Message);
+                        logMsg($"Parallel loadImages failed: {ex.Message}");
+                    }
+                });
+
+            logMsg($"Time to load {albumsToLoad.Count} albums: {sw.ElapsedMilliseconds} milliseconds");
+        }
+
+        // Max albums whose image lists are fetched at once during an index load.
+        // Default 8; override with the "index.threads" appSetting (same key as the Java client).
+        private static readonly int MaxConcurrentAlbumLoads = ResolveIndexThreads();
+
+        private static int ResolveIndexThreads()
+        {
+            return int.TryParse(fetchKey("index.threads"), out var n) && n >= 1 ? n : 8;
         }
 
         // Every load (startup, exhaustion-triggered, etc.) checks the on-disk cache first and
@@ -1360,6 +1372,20 @@ namespace SMEngine
             }
         }
 
+        // Times the most recent index build (cache hit or network load); shown on the stats page.
+        private readonly Stopwatch _indexStopwatch = new Stopwatch();
+        private double _lastIndexLoadSeconds = -1;
+
+        public bool IndexLoading => _indexStopwatch.IsRunning;
+
+        // Phase timings for the most recent network index load (0 on cache hits / before any load).
+        private double _albumListSeconds, _imageFetchSeconds;
+        public double AlbumListSeconds => _albumListSeconds;
+        public double ImageFetchSeconds => _imageFetchSeconds;
+
+        /// <summary>Seconds the current index build has taken, or the last completed build (-1 if none yet).</summary>
+        public double IndexLoadSeconds => _indexStopwatch.IsRunning ? _indexStopwatch.Elapsed.TotalSeconds : _lastIndexLoadSeconds;
+
         private void loadAllImages()
         {
             if (IsLoadingAlbums1)
@@ -1368,6 +1394,7 @@ namespace SMEngine
                 return;
             }
             IsLoadingAlbums1 = true;
+            _indexStopwatch.Restart();
             AllAlbums = new List<Album>();
             PlayedImages = new Dictionary<string, ImageSet>();
             var cancellationToken = _cancellationTokenSource.Token;
@@ -1430,6 +1457,7 @@ namespace SMEngine
                     // itself, but PlayedImages needs a reset here too.
                     PlayedImages = new Dictionary<string, ImageSet>();
 
+                    var phase = Stopwatch.StartNew();
                     foreach (var username in usernames)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
@@ -1442,8 +1470,11 @@ namespace SMEngine
                             LoadAlbumsAsync(username).GetAwaiter().GetResult();
                         }
                     }
+                    _albumListSeconds = phase.Elapsed.TotalSeconds;
+                    phase.Restart();
 
                     loadImagesFromAlbums();
+                    _imageFetchSeconds = phase.Elapsed.TotalSeconds;
 
                     if (!IsConfigurationMode)
                     {
@@ -1478,6 +1509,8 @@ namespace SMEngine
             }
             finally
             {
+                _indexStopwatch.Stop();
+                _lastIndexLoadSeconds = _indexStopwatch.Elapsed.TotalSeconds;
                 IsLoadingAlbums1 = false;
                 // Save the current album count for change detection on next check.
                 // Skipped when the dictionary came from the cache, since _allAlbums wasn't
