@@ -120,7 +120,6 @@
     <Compile Include="ScheduleExpirationTests.cs" />
     <Compile Include="ShutdownAndCancellationTests.cs" />
     <Compile Include="TrackerAndAuthTests.cs" />
-    <Compile Include="UnitTest1.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
   </ItemGroup>
   <ItemGroup>
