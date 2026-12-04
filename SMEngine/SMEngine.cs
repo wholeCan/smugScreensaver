@@ -1,6 +1,7 @@
 using Microsoft.Win32;  //registry.
 using SmugMug.NET;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Configuration;
 using System.Data;
@@ -9,6 +10,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Media.Imaging;
@@ -20,7 +22,9 @@ namespace SMEngine
     public partial class CSMEngine : IDisposable
     {
         private bool _disposed = false;
+        private int _disposedFlag = 0;
         private readonly CancellationTokenSource _cancellationTokenSource = new CancellationTokenSource();
+        internal bool IsCancellationRequested => _cancellationTokenSource.IsCancellationRequested;
         private readonly DateTime _timeStarted = DateTime.Now;
         private static readonly DateTime _timeBooted = DateTime.Now;
 
@@ -41,16 +45,27 @@ namespace SMEngine
         private const int absoluteMinQ = 5;   // floor when memory is low
         private const int minQ = 2; //2, to allow some time to download albums before getting to 0.
 
-        private static readonly PerformanceCounter _availableMemoryCounter = CreateMemoryCounter();
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+        private struct MEMORYSTATUSEX
+        {
+            public uint dwLength;
+            public uint dwMemoryLoad;
+            public ulong ullTotalPhys;
+            public ulong ullAvailPhys;
+            public ulong ullTotalPageFile;
+            public ulong ullAvailPageFile;
+            public ulong ullTotalVirtual;
+            public ulong ullAvailVirtual;
+            public ulong ullAvailExtendedVirtual;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+
         private static long _cachedAvailableMemoryMB = long.MaxValue;
         private static DateTime _lastMemoryCheck = DateTime.MinValue;
         private static readonly TimeSpan _memoryCheckInterval = TimeSpan.FromSeconds(5);
-
-        private static PerformanceCounter CreateMemoryCounter()
-        {
-            try { return new PerformanceCounter("Memory", "Available MBytes", readOnly: true); }
-            catch { return null; }
-        }
 
         private static long GetAvailableMemoryMB()
         {
@@ -58,8 +73,9 @@ namespace SMEngine
                 return _cachedAvailableMemoryMB;
             try
             {
-                if (_availableMemoryCounter != null)
-                    _cachedAvailableMemoryMB = (long)_availableMemoryCounter.NextValue();
+                var memStatus = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX)) };
+                if (GlobalMemoryStatusEx(ref memStatus))
+                    _cachedAvailableMemoryMB = (long)(memStatus.ullAvailPhys / (1024UL * 1024UL));
             }
             catch { }
             _lastMemoryCheck = DateTime.Now;
@@ -273,10 +289,17 @@ namespace SMEngine
         private readonly Random _random = new Random();
         private readonly object _randomLock = new object();
         string _appName = null;
+        private static int _engineStarted = 0;
+        private static int _trackerShutdownCalled = 0;
+        private static string _lastAppName = null;
+        private static string _lastLaunchMode = "screensaver";
+
         public CSMEngine(bool doStart, string appname)
         {
 
             _appName = appname;
+            _lastAppName = appname;
+            Interlocked.Exchange(ref _engineStarted, 1);
            
 
             _imageQueue = new Queue<ImageSet>();
@@ -604,40 +627,80 @@ namespace SMEngine
 
         protected virtual void Dispose(bool disposing)
         {
-            if (_disposed)
+            if (Interlocked.Exchange(ref _disposedFlag, 1) != 0)
                 return;
 
             if (disposing)
             {
-                // Request cancellation
-                _cancellationTokenSource?.Cancel();
+                // Request cancellation of all background work and in-flight HTTP requests.
+                try { _cancellationTokenSource?.Cancel(); } catch { }
 
-                // Stop threads gracefully
+                // Stop background loops. Both imageCollectionThread and TAlbumLoad are
+                // IsBackground = true, so do NOT block the UI thread with Thread.Join here.
                 Running = false;
 
-                // Wait for threads to finish (with timeout)
-                imageCollectionThread?.Join(TimeSpan.FromSeconds(5));
-                TAlbumLoad?.Join(TimeSpan.FromSeconds(5));
+                // Preserve the latest image counter on the shared tracker. The tracker
+                // itself is flushed once at app exit via ShutdownTracker() so closing
+                // multiple monitor windows or reinitializing the engine never blocks the
+                // UI thread or sends duplicate shutdown pings.
+                tracker?.UpdateImageCounter(ImageCounter);
 
-                // Dispose managed resources
-                tracker?.shutdown(ImageCounter);
-                tracker?.Dispose();
-                _cancellationTokenSource?.Dispose();
-
-                // Clear collections
+                // Clear queued bitmaps under lock so memory is reclaimed promptly on reinit.
+                // Avoid clearing _imageDictionary / disposing _cancellationTokenSource while
+                // background threads are unwinding cancellation.
                 lock (_imageQueueLock)
                 {
                     _imageQueue?.Clear();
                 }
-                lock (_allAlbumsLock)
-                {
-                    _allAlbums?.Clear();
-                }
-                _imageDictionary?.Clear();
-                PlayedImages?.Clear();
             }
 
             _disposed = true;
+        }
+
+        /// <summary>
+        /// Flushes and disposes the shared process-wide tracker once on application exit.
+        /// Call after all windows have closed so the brief bounded HTTP send never freezes the UI.
+        /// If the user exited during startup before the tracker finished initializing, sends an
+        /// early-shutdown ping so startup problems are still visible in telemetry.
+        /// </summary>
+        public static void ShutdownTracker()
+        {
+            if (Interlocked.Exchange(ref _trackerShutdownCalled, 1) != 0)
+                return;
+
+            var t = tracker;
+            if (t != null)
+            {
+                try
+                {
+                    t.shutdown(t.GetLastImageCounter());
+                    t.Dispose();
+                }
+                catch (Exception ex)
+                {
+                    logMsg($"ShutdownTracker failed: {ex.Message}");
+                }
+                return;
+            }
+
+            if (Volatile.Read(ref _engineStarted) != 0)
+            {
+                try
+                {
+                    var fallbackUser = ReadRegistryValue("LastAuthenticatedNickName", null);
+                    if (string.IsNullOrEmpty(fallbackUser))
+                        fallbackUser = Environment.UserName;
+                    Tracker.SendEarlyShutdown(
+                        _lastAppName ?? "andyScreenSaver",
+                        Dns.GetHostName(),
+                        fallbackUser,
+                        _lastLaunchMode);
+                }
+                catch (Exception ex)
+                {
+                    logMsg($"ShutdownTracker early-shutdown failed: {ex.Message}");
+                }
+            }
         }
 
         private static Tracker tracker = null;
@@ -658,7 +721,7 @@ namespace SMEngine
         /// has already completed by this point, so this is just a small user-info request, not
         /// the full album load the image-dictionary cache normally lets us skip.
         /// </summary>
-        private string ResolveTrackerUsername(string[] usernames)
+        private string ResolveTrackerUsername(string[] usernames, CancellationToken cancellationToken = default)
         {
             var first = usernames?.FirstOrDefault();
             if (string.IsNullOrEmpty(first)) return null;
@@ -666,12 +729,16 @@ namespace SMEngine
 
             try
             {
-                var user = Api.GetAuthenticatedUser().GetAwaiter().GetResult();
+                var user = Api.GetAuthenticatedUser(cancellationToken).GetAwaiter().GetResult();
                 if (!string.IsNullOrEmpty(user?.NickName))
                 {
                     WriteRegistryValue("LastAuthenticatedNickName", user.NickName);
                     return user.NickName;
                 }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
             }
             catch (Exception ex)
             {
@@ -682,17 +749,18 @@ namespace SMEngine
             return ReadRegistryValue("LastAuthenticatedNickName", null);
         }
 
-        private async Task LoadAlbumsAsync(string userNickName = null)
+        private async Task LoadAlbumsAsync(string userNickName = null, CancellationToken cancellationToken = default)
         {
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (userNickName != null)
                 {
-                    User = await Api.GetUser(userNickName);
+                    User = await Api.GetUser(userNickName, cancellationToken).ConfigureAwait(false);
                 }
                 else
                 {
-                    User = await Api.GetAuthenticatedUser();
+                    User = await Api.GetAuthenticatedUser(cancellationToken).ConfigureAwait(false);
                     // Persist the resolved SmugMug account name so a later cache-hit startup
                     // (which skips this network call entirely) can still identify the account
                     // to the tracker without guessing at some other, unrelated username.
@@ -719,7 +787,7 @@ namespace SMEngine
                     tracker.UpdateUsername(User.NickName);
                 }
 
-                var albums = await Api.GetAlbums(User, Debug_limit);
+                var albums = await Api.GetAlbums(User, Debug_limit, cancellationToken).ConfigureAwait(false);
                 logMsg("returned albums: " + albums.Count());
                 lock (_allAlbumsLock)
                 {
@@ -727,6 +795,10 @@ namespace SMEngine
                 }
 
 
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
             }
             catch (Exception ex)
             {
@@ -1194,10 +1266,10 @@ namespace SMEngine
             return ImageLoader.GetBestImageUrl(this, imageSize);
         }
 
-        private async Task LoadImagesAsync(Album? a, bool singleAlbumMode, int size = 2)
+        private async Task LoadImagesAsync(Album? a, bool singleAlbumMode, int size = 2, CancellationToken cancellationToken = default)
         {
             if (a == null || a.Uris.AlbumImages == null) return;
-            await ImageLoader.LoadImagesForAlbum(this, a, singleAlbumMode, size);
+            await ImageLoader.LoadImagesForAlbum(this, a, singleAlbumMode, size, cancellationToken).ConfigureAwait(false);
         }
 
         public delegate void fireExceptionDel(string msg);
@@ -1275,32 +1347,50 @@ namespace SMEngine
                 }
             }
 
-            // Both modes fetch album image lists concurrently, bounded so we don't flood the API.
+            // Both modes fetch album image lists concurrently using async workers (rather than
+            // Parallel.ForEach blocking ThreadPool threads on .GetResult()), bounded so we don't
+            // flood the API or starve the ThreadPool, and immediately cancellable via cancellationToken.
             var sw = Stopwatch.StartNew();
-            Parallel.ForEach(
-                albumsToLoad,
-                new ParallelOptions { MaxDegreeOfParallelism = MaxConcurrentAlbumLoads, CancellationToken = cancellationToken },
-                a =>
-                {
-                    try
-                    {
-                        if (!IsConfigurationMode)
-                        {
-                            LoadImagesAsync(a, false).GetAwaiter().GetResult();
-                        }
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        throw;
-                    }
-                    catch (Exception ex)
-                    {
-                        doException(ex.Message);
-                        logMsg($"Parallel loadImages failed: {ex.Message}");
-                    }
-                });
+            if (albumsToLoad.Count > 0)
+            {
+                LoadImagesFromAlbumsAsync(albumsToLoad, cancellationToken).GetAwaiter().GetResult();
+            }
 
             logMsg($"Time to load {albumsToLoad.Count} albums: {sw.ElapsedMilliseconds} milliseconds");
+        }
+
+        private async Task LoadImagesFromAlbumsAsync(List<Album> albumsToLoad, CancellationToken cancellationToken)
+        {
+            var queue = new ConcurrentQueue<Album>(albumsToLoad);
+            int workerCount = Math.Min(MaxConcurrentAlbumLoads, albumsToLoad.Count);
+            var workers = new Task[workerCount];
+            for (int i = 0; i < workerCount; i++)
+            {
+                workers[i] = Task.Run(async () =>
+                {
+                    while (queue.TryDequeue(out var album))
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        try
+                        {
+                            if (!IsConfigurationMode)
+                            {
+                                await LoadImagesAsync(album, false, cancellationToken: cancellationToken).ConfigureAwait(false);
+                            }
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            throw;
+                        }
+                        catch (Exception ex)
+                        {
+                            doException(ex.Message);
+                            logMsg($"Parallel loadImages failed: {ex.Message}");
+                        }
+                    }
+                }, cancellationToken);
+            }
+            await Task.WhenAll(workers).ConfigureAwait(false);
         }
 
         // Max albums whose image lists are fetched at once during an index load.
@@ -1422,7 +1512,7 @@ namespace SMEngine
                     // call, not the full album load the cache normally lets us skip).
                     if (tracker == null)
                     {
-                        var trackerUsername = ResolveTrackerUsername(usernames);
+                        var trackerUsername = ResolveTrackerUsername(usernames, cancellationToken);
                         if (!string.IsNullOrEmpty(trackerUsername))
                         {
                             tracker = new Tracker(new TrackerDetails { AppName = _appName, Host = Dns.GetHostName(), Username = trackerUsername, LaunchMode = _launchMode });
@@ -1437,7 +1527,7 @@ namespace SMEngine
                         // Streams entries directly into _imageDictionary/PlayedImages as they're
                         // parsed (rather than parsing the whole file then bulk-copying), so playback
                         // can start on the first few entries instead of waiting on the entire file.
-                        if (ImageDictionaryCache.TryLoad(_appName, fingerprint, CacheMaxAge, _imageDictionary, _imageDictionary, PlayedImages, out var cachedAlbumCount, out var cachedCreatedUtc))
+                        if (ImageDictionaryCache.TryLoad(_appName, fingerprint, CacheMaxAge, _imageDictionary, _imageDictionary, PlayedImages, out var cachedAlbumCount, out var cachedCreatedUtc, cancellationToken))
                         {
                             _dictionaryLoadedFromCache = true;
                             _cacheExpiresAtUtc = cachedCreatedUtc + CacheMaxAge;
@@ -1463,11 +1553,11 @@ namespace SMEngine
                         cancellationToken.ThrowIfCancellationRequested();
                         if (username == @"MY_NAME")
                         {
-                            LoadAlbumsAsync().GetAwaiter().GetResult();
+                            LoadAlbumsAsync(cancellationToken: cancellationToken).GetAwaiter().GetResult();
                         }
                         else
                         {
-                            LoadAlbumsAsync(username).GetAwaiter().GetResult();
+                            LoadAlbumsAsync(username, cancellationToken).GetAwaiter().GetResult();
                         }
                     }
                     _albumListSeconds = phase.Elapsed.TotalSeconds;
@@ -1476,6 +1566,7 @@ namespace SMEngine
                     loadImagesFromAlbums();
                     _imageFetchSeconds = phase.Elapsed.TotalSeconds;
 
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (!IsConfigurationMode)
                     {
                         var fingerprint = ImageDictionaryCache.ComputeFingerprint(Settings, GalleryTable, usernames);

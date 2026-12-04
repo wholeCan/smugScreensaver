@@ -81,6 +81,10 @@ namespace SMEngine
                     imageSet.IsVideo = element.IsVideo;
                     imageSet.VideoSource = element.VideoSource;
                 }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
                 catch (Exception ex)
                 {
                     engine.doException(ex.Message);

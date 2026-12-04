@@ -92,6 +92,10 @@ namespace SMEngine
                         {
                             throw new OperationCanceledException(cancellationToken);
                         }
+                        catch (OperationCanceledException)
+                        {
+                            throw;
+                        }
                         catch (Exception ex)
                         {
                             engine.doException("DownloadImage inner exception for " + url + ": " + ex.Message);
@@ -127,11 +131,12 @@ namespace SMEngine
             return new string(filename.Select(ch => invalidChars.Contains(ch) ? '_' : ch).ToArray());
         }
 
-        public static async Task LoadImagesForAlbum(CSMEngine engine, Album a, bool singleAlbumMode, int size = 2)
+        public static async Task LoadImagesForAlbum(CSMEngine engine, Album a, bool singleAlbumMode, int size = 2, CancellationToken cancellationToken = default)
         {
             if (a == null || a.Uris.AlbumImages == null) return;
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 Debug.WriteLine("loading album:" + a.Name);
                 if (singleAlbumMode)
                 {
@@ -140,7 +145,7 @@ namespace SMEngine
                         engine.ImageDictionary.Clear();
                     }
                 }
-                var images = await engine.Api.GetAlbumImagesWithSizes(a, engine.Debug_limit);
+                var images = await engine.Api.GetAlbumImagesWithSizes(a, engine.Debug_limit, cancellationToken).ConfigureAwait(false);
                 if (images == null)
                 {
                     engine.doException("images is null!");
@@ -148,7 +153,7 @@ namespace SMEngine
                 Debug.WriteLine("loaded " + images.AlbumImages.Count() + " images from album " + a.Name);
                 int missingSizes = 0;
                 Parallel.ForEach(images.AlbumImages,
-                    new ParallelOptions { MaxDegreeOfParallelism = 4 },
+                    new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancellationToken },
                     i =>
                     {
                         // Skip just this image if its size block is missing; throwing here would
@@ -226,6 +231,10 @@ namespace SMEngine
                 {
                     Debug.WriteLine($"album {a.Name}: {missingSizes} of {images.AlbumImages.Count()} images had no size data and were skipped");
                 }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
             }
             catch (Exception ex)
             {

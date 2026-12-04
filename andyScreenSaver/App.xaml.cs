@@ -208,19 +208,30 @@ namespace andyScreenSaver
         {
             try
             {
-                foreach (Window w in Current.Windows)
+                var app = Current;
+                if (app != null && app.Dispatcher != null && app.Dispatcher.CheckAccess())
                 {
-                    if (w is Window1 main && main.Engine != null)
+                    foreach (Window w in app.Windows)
                     {
-                        try { main.Engine.shutdown(); } catch { }
-                    }
-                    else if (w is SettingsWindow settings)
-                    {
-                        try { settings.ShutdownEngine(); } catch { }
+                        if (w is Window1 main)
+                        {
+                            try { main.ShutdownEngine(); } catch { }
+                        }
+                        else if (w is SettingsWindow settings)
+                        {
+                            try { settings.ShutdownEngine(); } catch { }
+                        }
                     }
                 }
             }
             catch { }
+
+            // Release the single-instance mutex once windows are closing/closed so an immediate
+            // relaunch isn't blocked while the final tracker ping completes.
+            try { ApplicationMutexSingleton.Instance.Release(); } catch { }
+
+            // Flush the shared tracker once (bounded to a short timeout) after windows are hidden/closed.
+            try { SMEngine.CSMEngine.ShutdownTracker(); } catch { }
         }
 
         /// <summary>

@@ -7,6 +7,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using Newtonsoft.Json;
 
 namespace SMEngine
@@ -90,7 +91,8 @@ namespace SMEngine
             Dictionary<string, CSMEngine.ImageSet> targetImages,
             Dictionary<string, CSMEngine.ImageSet> targetPlayedImages,
             out int albumCount,
-            out DateTime createdUtc)
+            out DateTime createdUtc,
+            CancellationToken cancellationToken = default)
         {
             albumCount = 0;
             createdUtc = default;
@@ -139,10 +141,10 @@ namespace SMEngine
                                     return false;
                                 }
                                 lock (dictionaryLock) { targetImages.Clear(); }
-                                imageCount = StreamEntriesInto(reader, serializer, dictionaryLock, targetImages);
+                                imageCount = StreamEntriesInto(reader, serializer, dictionaryLock, targetImages, cancellationToken);
                                 break;
                             case nameof(CacheEnvelope.PlayedImages):
-                                playedCount = StreamEntriesInto(reader, serializer, dictionaryLock, targetPlayedImages);
+                                playedCount = StreamEntriesInto(reader, serializer, dictionaryLock, targetPlayedImages, cancellationToken);
                                 break;
                         }
                     }
@@ -157,6 +159,10 @@ namespace SMEngine
                     logMsg($"Image dictionary cache hit: {imageCount} images, {playedCount} played, age {DateTime.UtcNow - readCreatedUtc}.");
                     return true;
                 }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
             }
             catch (Exception ex)
             {
@@ -174,7 +180,8 @@ namespace SMEngine
             JsonTextReader reader,
             JsonSerializer serializer,
             object dictionaryLock,
-            Dictionary<string, CSMEngine.ImageSet> target)
+            Dictionary<string, CSMEngine.ImageSet> target,
+            CancellationToken cancellationToken = default)
         {
             var count = 0;
             if (reader.TokenType == JsonToken.Null) return count;
@@ -182,6 +189,7 @@ namespace SMEngine
 
             while (reader.Read() && reader.TokenType != JsonToken.EndObject)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (reader.TokenType != JsonToken.PropertyName) continue;
                 var key = (string)reader.Value;
                 if (!reader.Read()) break; // advance to the ImageSet object

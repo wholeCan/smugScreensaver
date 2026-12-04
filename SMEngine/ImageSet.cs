@@ -19,6 +19,7 @@ namespace SMEngine
         public void SetLaunchMode(string mode)
         {
             _launchMode = mode;
+            _lastLaunchMode = mode;
         }
 
         public class ImageSet

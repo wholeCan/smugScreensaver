@@ -40,6 +40,26 @@ namespace andyScreenSaver
                 return alreadyRunning;
             }
         }
+
+        public void Release()
+        {
+            var m = Interlocked.Exchange(ref mutex, null);
+            if (m == null) return;
+            try
+            {
+                if (!alreadyRunning)
+                {
+                    m.ReleaseMutex();
+                }
+            }
+            catch { }
+            try
+            {
+                m.Dispose();
+            }
+            catch { }
+        }
+
         ~ApplicationMutexSingleton()
         {
             mutex = null;

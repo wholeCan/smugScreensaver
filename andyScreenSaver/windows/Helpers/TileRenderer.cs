@@ -15,10 +15,26 @@ namespace andyScreenSaver.windows.Helpers
 {
     internal sealed class TileRenderer
     {
-        private static readonly LibVLC _sharedLibVLC = new LibVLC(
-            "--no-keyboard-events", "--no-mouse-events",
-            "--freetype-background-color=0",       // black background behind marquee text
-            "--freetype-background-opacity=140");  // ~55% opaque, matching image caption style
+        private static readonly Lazy<LibVLC> _sharedLibVLC = new Lazy<LibVLC>(() =>
+        {
+            Core.Initialize();
+            return new LibVLC(
+                "--no-keyboard-events", "--no-mouse-events",
+                "--freetype-background-color=0",       // black background behind marquee text
+                "--freetype-background-opacity=140");  // ~55% opaque, matching image caption style
+        });
+
+        public static void WarmUpLibVLC()
+        {
+            try
+            {
+                _ = _sharedLibVLC.Value;
+            }
+            catch (Exception ex)
+            {
+                AppLogger.LogError(ex, "LibVLCSharp initialization failed: " + ex.Message);
+            }
+        }
         private static readonly TimeSpan MaxDisplayDuration = TimeSpan.FromMinutes(20);
         private readonly Dictionary<Border, DateTime> _cellDisplayStartTimes = new Dictionary<Border, DateTime>();
 
@@ -447,7 +463,8 @@ namespace andyScreenSaver.windows.Helpers
                         border.Child = null;
                     }
 
-                    var mediaPlayer = new LibVLCSharp.Shared.MediaPlayer(_sharedLibVLC) { Mute = defaultMute };
+                    var libVlc = _sharedLibVLC.Value;
+                    var mediaPlayer = new LibVLCSharp.Shared.MediaPlayer(libVlc) { Mute = defaultMute };
                     var videoView = new VideoView
                     {
                         MediaPlayer = mediaPlayer,
@@ -456,7 +473,7 @@ namespace andyScreenSaver.windows.Helpers
                         HorizontalAlignment = HorizontalAlignment.Center,
                         VerticalAlignment = VerticalAlignment.Center
                     };
-                    using (var media = new Media(_sharedLibVLC, s.VideoSource, FromType.FromLocation))
+                    using (var media = new Media(libVlc, s.VideoSource, FromType.FromLocation))
                         mediaPlayer.Play(media);
                     mediaPlayer.EncounteredError += (sender, e) =>
                     {
@@ -582,7 +599,8 @@ namespace andyScreenSaver.windows.Helpers
 
                     // Create container and video
                     var container = new Grid { ClipToBounds = true };
-                    var mediaPlayer = new LibVLCSharp.Shared.MediaPlayer(_sharedLibVLC) { Mute = defaultMute };
+                    var libVlc = _sharedLibVLC.Value;
+                    var mediaPlayer = new LibVLCSharp.Shared.MediaPlayer(libVlc) { Mute = defaultMute };
                     var videoView = new VideoView
                     {
                         MediaPlayer = mediaPlayer,
@@ -591,7 +609,7 @@ namespace andyScreenSaver.windows.Helpers
                         HorizontalAlignment = HorizontalAlignment.Center,
                         VerticalAlignment = VerticalAlignment.Center
                     };
-                    using (var media = new Media(_sharedLibVLC, s.VideoSource, FromType.FromLocation))
+                    using (var media = new Media(libVlc, s.VideoSource, FromType.FromLocation))
                         mediaPlayer.Play(media);
                     mediaPlayer.EncounteredError += (sender, e) =>
                     {

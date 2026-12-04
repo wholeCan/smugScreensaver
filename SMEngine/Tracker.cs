@@ -18,6 +18,12 @@ namespace SMEngine
         private static readonly string Endpoint = Constants.trackingUrl;
         private const bool Enabled = true; // Set true to enable tracking
         private const int TimeoutSeconds = 10; // generous now that sends are fire-and-forget rather than blocking startup/shutdown
+        private const int ShutdownTimeoutSeconds = 2; // short cap on exit so process terminates promptly
+        private int _shutdownSent = 0;
+
+        // Optional overrides for unit testing (avoids real network calls in tests)
+        private readonly Func<string, string, CancellationToken, Task>? _sendOverride;
+        private readonly string? _endpointOverride;
 
         // Session state used for shutdown
         private string _username, _host, _appname, _launchMode;
@@ -26,8 +32,9 @@ namespace SMEngine
         private System.Timers.Timer _weeklyUpdateTimer;
         private long _lastImageCounter = 0;
 
-        private static string getEndpoint()
+        private string? getEndpoint()
         {
+            if (_endpointOverride != null) return _endpointOverride;
             if (!Enabled) return null;
             return string.IsNullOrWhiteSpace(Endpoint) ? null : Endpoint;
         }
@@ -49,7 +56,7 @@ namespace SMEngine
             {
                 triggeredBy = "startup",
                 startMode = _launchMode,
-                version = (System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version).ToString(),
+                version = (System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version)?.ToString(),
                 buildDate = GetBuildDate()
             };
             phoneHome(details);
@@ -59,6 +66,56 @@ namespace SMEngine
         {
             Setup(details);
             StartWeeklyUpdateTimer();
+        }
+
+        internal Tracker(
+            TrackerDetails details,
+            Func<string, string, CancellationToken, Task> sendOverride,
+            string endpointOverride = "http://localhost/tracker-test",
+            bool sendInitialStartupPing = true)
+        {
+            _sendOverride = sendOverride;
+            _endpointOverride = endpointOverride;
+            if (sendInitialStartupPing)
+            {
+                Setup(details);
+            }
+            else if (details != null)
+            {
+                _username = details.Username;
+                _host = details.Host;
+                _appname = details.AppName;
+                _launchMode = details.LaunchMode;
+                _startTime ??= DateTime.Now;
+            }
+        }
+
+        /// <summary>
+        /// Sends a one-shot shutdown ping when the app exits before normal startup finished
+        /// creating the Tracker (e.g. user pressed 'q' while initial connection was stalled).
+        /// </summary>
+        internal static void SendEarlyShutdown(
+            string appName,
+            string host,
+            string username,
+            string launchMode,
+            Func<string, string, CancellationToken, Task>? sendOverride = null,
+            string? endpointOverride = null)
+        {
+            var details = new TrackerDetails
+            {
+                AppName = appName,
+                Host = host,
+                Username = username,
+                LaunchMode = launchMode
+            };
+            var earlyTracker = new Tracker(
+                details,
+                sendOverride: sendOverride,
+                endpointOverride: endpointOverride,
+                sendInitialStartupPing: false);
+            earlyTracker.shutdown(0);
+            earlyTracker.Dispose();
         }
 
         /// <summary>
@@ -129,7 +186,7 @@ namespace SMEngine
             var notes = new TrackerNotes
             {
                 UptimeSeconds = (long)Math.Max(0, uptime.TotalSeconds),
-                version = (Assembly.GetEntryAssembly()?.GetName().Version).ToString(),
+                version = (Assembly.GetEntryAssembly()?.GetName().Version)?.ToString(),
                 imageCounter = _lastImageCounter,
                 buildDate = GetBuildDate(),
                 triggeredBy = "manual",
@@ -157,7 +214,7 @@ namespace SMEngine
             var notes = new TrackerNotes
             {
                 UptimeSeconds = (long)Math.Max(0, uptime.TotalSeconds),
-                version = (Assembly.GetEntryAssembly()?.GetName().Version).ToString(),
+                version = (Assembly.GetEntryAssembly()?.GetName().Version)?.ToString(),
                 imageCounter = _lastImageCounter,
                 buildDate = GetBuildDate(),
                 triggeredBy = "weekly-uptime",
@@ -177,6 +234,9 @@ namespace SMEngine
 
         public void shutdown(long imageCounter)
         {
+            if (Interlocked.Exchange(ref _shutdownSent, 1) != 0)
+                return;
+
             TrackerNotes notes = null;
             if (_startTime != default(DateTime))
             {
@@ -184,7 +244,7 @@ namespace SMEngine
                 notes = new TrackerNotes
                 {
                     UptimeSeconds = (long)Math.Max(0, uptime.TotalSeconds),
-                    version = (Assembly.GetEntryAssembly()?.GetName().Version).ToString(),
+                    version = (Assembly.GetEntryAssembly()?.GetName().Version)?.ToString(),
                     imageCounter = imageCounter,
                     buildDate = GetBuildDate(),
                     triggeredBy = "shutdown",
@@ -194,14 +254,15 @@ namespace SMEngine
 
             // Unlike other phoneHome triggers, shutdown can't be fire-and-forget: the process
             // exits right after this call returns, which would tear down the background send
-            // before it ever reaches the network. Block (bounded) so it actually gets sent.
+            // before it ever reaches the network. Block briefly (capped at ShutdownTimeoutSeconds)
+            // after windows have already closed so it reaches the network without freezing the UI.
             phoneHome(new TrackerDetails
             {
                 AppName = _appname ?? "SMEngine",
                 Host = _host ?? "shutdown",
                 Username = _username ?? Environment.UserName,
                 Notes = notes
-            }, waitForCompletion: true);
+            }, waitForCompletion: true, timeoutSeconds: ShutdownTimeoutSeconds);
         }
 
         // Escapes a string for JSON string literal context
@@ -211,7 +272,7 @@ namespace SMEngine
             return s.Replace("\\", "\\\\").Replace("\"", "\\\"");
         }
 
-        public void phoneHome(TrackerDetails details, bool waitForCompletion = false)
+        public void phoneHome(TrackerDetails details, bool waitForCompletion = false, int? timeoutSeconds = null)
         {
             if (details == null) return;
 
@@ -228,12 +289,13 @@ namespace SMEngine
             if (string.IsNullOrWhiteSpace(endpoint)) return; // disabled if not configured
 
             var payload = BuildPayload(details);
+            var effectiveTimeout = timeoutSeconds ?? TimeoutSeconds;
 
             var sendTask = Task.Run(async () =>
             {
                 try
                 {
-                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(TimeoutSeconds));
+                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(effectiveTimeout));
                     await SendAsync(endpoint, payload, cts.Token).ConfigureAwait(false);
                 }
                 catch (Exception ex)
@@ -247,7 +309,8 @@ namespace SMEngine
             {
                 // Only used by shutdown(), where the caller is about to tear down/exit and a
                 // true fire-and-forget send would otherwise never reach the network.
-                sendTask.GetAwaiter().GetResult();
+                // Hard-bounded Wait() guarantees we never hang even if the ThreadPool is busy.
+                sendTask.Wait(TimeSpan.FromSeconds(effectiveTimeout + 1));
             }
             // Otherwise, true fire-and-forget: don't block the caller (startup/etc.) waiting
             // on the network. The bounded timeout above just caps how long the background
@@ -272,6 +335,12 @@ namespace SMEngine
 
         private async Task SendAsync(string endpoint, string payload, CancellationToken token)
         {
+            if (_sendOverride != null)
+            {
+                await _sendOverride(endpoint, payload, token).ConfigureAwait(false);
+                return;
+            }
+
             using var content = new StringContent(payload, Encoding.UTF8, "application/json");
             using var req = new HttpRequestMessage(HttpMethod.Post, endpoint)
             {

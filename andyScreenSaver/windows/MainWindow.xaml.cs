@@ -76,6 +76,7 @@ namespace andyScreenSaver
         private DateTime _lastUpdate = DateTime.Now;
         private Task? _loginTask;
         private int _restartCounter;
+        private volatile bool _isShuttingDown;
         private System.Windows.Media.Imaging.BitmapSource? _lastRemovedImageSource = null;
         private (int X, int Y)? _lastRemovedCell = null;
         #endregion
@@ -153,14 +154,9 @@ namespace andyScreenSaver
 
         private void InitializeLibVLC()
         {
-            try
-            {
-                Core.Initialize();
-            }
-            catch (Exception ex)
-            {
-                AppLogger.LogError(ex, "LibVLCSharp initialization failed: " + ex.Message);
-            }
+            // Warm up LibVLC on a background thread so native DLL initialization doesn't stall
+            // the UI thread before the window is shown and able to process input (e.g. 'q').
+            _ = Task.Run(() => TileRenderer.WarmUpLibVLC());
         }
 
         private void LoadBorderWidthConfig()
@@ -185,6 +181,7 @@ namespace andyScreenSaver
             if (_engine != null)
             {
                 AppOpenCloseLogger.uptimeCheckpoint(_engine.getUptime(), _engine.getRuntimeStatsInfo(false));
+                _engine.shutdown();
             }
 
             // Store the image counter before creating new engine
@@ -349,10 +346,34 @@ namespace andyScreenSaver
             }
         }
 
+        public void ShutdownEngine()
+        {
+            _isShuttingDown = true;
+            try { _imageUpdateService?.Stop(); } catch { }
+            try { _engine?.shutdown(); } catch { }
+        }
+
         private void Shutdown()
         {
+            if (_isShuttingDown) return;
+            _isShuttingDown = true;
+
+            // Hide all open windows immediately so hitting 'q' / Esc feels instantaneous.
+            try
+            {
+                if (Application.Current != null)
+                {
+                    foreach (Window w in Application.Current.Windows)
+                    {
+                        try { w.Hide(); } catch { }
+                    }
+                }
+            }
+            catch { }
+
             _imageUpdateService?.Stop();
-            Application.Current.Shutdown();
+            _engine?.shutdown();
+            Application.Current?.Shutdown();
         }
 
         #endregion
@@ -363,12 +384,14 @@ namespace andyScreenSaver
         {
             try
             {
-                if (_engine == null) return;
+                if (_isShuttingDown || _engine == null) return;
                 _engine.login(_engine.getCode());
+                if (_isShuttingDown) return;
                 StartImageUpdateService();
             }
             catch (Exception ex)
             {
+                if (_isShuttingDown) return;
                 MessageBox.Show("Invalid login, shutting down!");
                 AppLogger.LogError(ex, "Login failed: " + ex.Message);
             }
@@ -376,6 +399,7 @@ namespace andyScreenSaver
 
         private void StartImageUpdateService()
         {
+            if (_isShuttingDown) return;
             _imageUpdateService?.Dispose();
             _imageUpdateService = new ImageUpdateService(
                 updateAction: () => Task.Run(() => UpdateImage()),
@@ -387,6 +411,7 @@ namespace andyScreenSaver
 
         private void UpdateImage()
         {
+            if (_isShuttingDown) return;
             try
             {
                 UpdateLayoutAndExpiredBanner();
@@ -398,6 +423,7 @@ namespace andyScreenSaver
                 }
 
                 var image = TryGetNextImage();
+                if (_isShuttingDown) return;
                 if (image == null)
                 {
                     HandleNoImageAvailable();
@@ -417,8 +443,10 @@ namespace andyScreenSaver
 
         private void PlaceImageOnGrid(ImageSet imageSet)
         {
+            if (_isShuttingDown || imageGrid.Dispatcher.HasShutdownStarted) return;
             imageGrid.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.Normal, new Action(() =>
             {
+                if (_isShuttingDown) return;
                 SetImage(imageSet);
             }));
         }
@@ -661,7 +689,7 @@ namespace andyScreenSaver
             {
                 case Key.Right:
                     _engine?.resetExpiredImageCollection();
-                    UpdateImage();
+                    _ = Task.Run(() => UpdateImage());
                     break;
 
                 case Key.Left:
@@ -669,7 +697,7 @@ namespace andyScreenSaver
                     if (_lastRemovedImageSource != null)
                         ShowPreviousImage();
                     else
-                        UpdateImage();
+                        _ = Task.Run(() => UpdateImage());
                     break;
 
                 case Key.M:
@@ -679,7 +707,7 @@ namespace andyScreenSaver
 
                 case Key.S:
                     _stateManager.ToggleStats();
-                    ShowStatsIfEnabled();
+                    _ = Task.Run(() => ShowStatsIfEnabled());
                     break;
 
                 case Key.P:
@@ -689,7 +717,7 @@ namespace andyScreenSaver
 
                 case Key.Enter:
                     e.Handled = true;
-                    ReloadScreen();
+                    _ = Task.Run(() => ReloadScreen());
                     break;
 
                 case Key.R:
@@ -708,11 +736,12 @@ namespace andyScreenSaver
                     break;
 
                 case Key.T:
-                    SendTriggeredUpdate();
+                    _ = Task.Run(() => SendTriggeredUpdate());
                     break;
 
                 case Key.Escape:
                 case Key.Q:
+                    e.Handled = true;
                     Shutdown();
                     break;
 
@@ -752,7 +781,7 @@ namespace andyScreenSaver
                 return;
             }
 
-            UpdateImage();
+            _ = Task.Run(() => UpdateImage());
         }
 
         private void Window_MouseRightButtonUp(object sender, MouseButtonEventArgs e)
@@ -769,6 +798,7 @@ namespace andyScreenSaver
 
         private void Window_Closed(object sender, EventArgs e)
         {
+            _isShuttingDown = true;
             AppLogger.Log("Closing application");
             try
             {
@@ -802,7 +832,7 @@ namespace andyScreenSaver
             }
 
             _stateManager.TogglePause();
-            ShowStatsIfEnabled();
+            _ = Task.Run(() => ShowStatsIfEnabled());
         }
 
         private void ToggleWindowMode()
@@ -829,6 +859,7 @@ namespace andyScreenSaver
 
             for (int i = 0; i < totalImages * 1.5; i++)
             {
+                if (_isShuttingDown) break;
                 UpdateImage();
             }
         }
@@ -1012,7 +1043,7 @@ namespace andyScreenSaver
             var window = state as Window1;
             if (window == null) return;
 
-            while (true)
+            while (!window._isShuttingDown)
             {
                 try
                 {
