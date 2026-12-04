@@ -4,7 +4,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
 using System.Collections.Generic;
 
-namespace SMEngineUnitTest
+namespace andyScreenSaverUnitTest
 {
     [TestClass]
     public class TilePlacementAndLayoutTests

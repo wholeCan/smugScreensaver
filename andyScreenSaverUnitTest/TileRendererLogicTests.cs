@@ -1,7 +1,7 @@
 using andyScreenSaver.windows.Helpers;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace SMEngineUnitTest
+namespace andyScreenSaverUnitTest
 {
     [TestClass]
     public class TileRendererLogicTests

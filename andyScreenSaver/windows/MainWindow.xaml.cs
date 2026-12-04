@@ -138,14 +138,29 @@ namespace andyScreenSaver
 
         #region Initialization
 
-        public Window1()
+        public Window1() : this(skipStartupSideEffects: false)
+        {
+        }
+
+        internal Window1(bool skipStartupSideEffects)
         {
             InitializeComponent();
             InitializeServices();
-            InitializeLibVLC();
             LoadBorderWidthConfig();
-            AppOpenCloseLogger.logOpened();
+            if (!skipStartupSideEffects)
+            {
+                InitializeLibVLC();
+                AppOpenCloseLogger.logOpened();
+            }
         }
+
+        internal bool IsShuttingDownForTest => _isShuttingDown;
+        internal bool IsPausedForTest => _stateManager.IsPaused;
+        internal bool IsStatsEnabledForTest => _stateManager.StatsEnabled;
+        internal bool IsFullWindowForTest => IsFullWindow;
+        internal bool IsScreensaverActiveForTest => IsScreensaverActive;
+        internal void DispatchKeyForTest(KeyEventArgs e) => Window_KeyDown(this, e);
+        internal void DispatchMouseMoveForTest() => Window_MouseMove(this, null!);
 
         private void InitializeServices()
         {

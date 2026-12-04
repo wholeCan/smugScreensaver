@@ -5,7 +5,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace SMEngineUnitTest
+namespace andyScreenSaverUnitTest
 {
     [TestClass]
     public class MouseAndStateServiceTests
