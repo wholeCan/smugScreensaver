@@ -37,6 +37,7 @@ namespace SMEngine
             if (imageCounter != null)
             {
                 if (!first) sb.Append(',');
+                first = false;
                 sb.Append($"\"imageCounter\":\"{imageCounter}\"");
             }
             if (buildDate != null)

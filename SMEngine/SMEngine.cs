@@ -1073,6 +1073,11 @@ namespace SMEngine
         //how is this used vs isExpired?
         public bool screensaverExpired()
         {
+            return screensaverExpired(DateTime.Now);
+        }
+
+        internal bool screensaverExpired(DateTime now)
+        {
 
 #if (DEBUG) //minutes to run when timing out
             var minutesToRun = 1;//put back to 30
@@ -1081,9 +1086,9 @@ namespace SMEngine
 #endif
             var maxRuntimeSeconds = minutesToRun * 60;  //only run for an hour to conserve smugmugs api.
 
-            var timeOfDay = DateTime.Now.Hour * 100 + DateTime.Now.Minute;
+            var timeOfDay = now.Hour * 100 + now.Minute;
 
-            var totalRuntimeSeconds = DateTime.Now.Subtract(manualInteruptExpiration).TotalSeconds;
+            var totalRuntimeSeconds = now.Subtract(manualInteruptExpiration).TotalSeconds;
             //logMsg("runtime is:" + totalRuntimeSeconds.ToString("0.00"));
             //we want to allow to run for a couple hours if manually woken up.
 #if (DEBUG)
@@ -1106,6 +1111,11 @@ namespace SMEngine
 
 
         DateTime manualInteruptExpiration = DateTime.Now;
+        internal DateTime ManualInterruptExpiration
+        {
+            get => manualInteruptExpiration;
+            set => manualInteruptExpiration = value;
+        }
         //todo: delete this
         private bool defaultMute = true;
         public void toggleDefaultMute()
@@ -1147,10 +1157,15 @@ namespace SMEngine
 
         public void resetExpiredImageCollection()
         {
+            resetExpiredImageCollection(DateTime.Now);
+        }
+
+        internal void resetExpiredImageCollection(DateTime now)
+        {
             if (Expired)
             {// we only want to set this if expired, to avoid always resetting the time set.
                 //timeStarted = DateTime.Now;
-                manualInteruptExpiration = DateTime.Now;
+                manualInteruptExpiration = now;
                 TimeWentBlack = null;
                 Expired = false;
             }
@@ -1414,7 +1429,11 @@ namespace SMEngine
         private const int MaxCacheImageFailures = 10;
         private DateTime? _cacheExpiresAtUtc = null;
 
-        public bool DictionaryLoadedFromCache => _dictionaryLoadedFromCache;
+        public bool DictionaryLoadedFromCache
+        {
+            get => _dictionaryLoadedFromCache;
+            internal set => _dictionaryLoadedFromCache = value;
+        }
 
         /// <summary>
         /// When the on-disk image dictionary cache was written/last confirmed valid, this is

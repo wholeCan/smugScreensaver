@@ -330,7 +330,7 @@ namespace SMEngine
             // send hangs around, it no longer gates anything the caller is doing.
         }
 
-        private string BuildPayload(TrackerDetails details)
+        internal string BuildPayload(TrackerDetails details)
         {
             var sb = new StringBuilder();
             sb.Append("{\"appName\":\"").Append(JsonEscape(details.AppName)).Append("\",");

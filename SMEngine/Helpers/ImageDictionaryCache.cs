@@ -42,7 +42,7 @@ namespace SMEngine
             return dir;
         }
 
-        private static string GetCompressedCacheFilePath(string appName) =>
+        internal static string GetCompressedCacheFilePath(string appName) =>
             Path.Combine(GetCacheDir(appName), "imagedictionary.json.gz");
 
         /// <summary>
