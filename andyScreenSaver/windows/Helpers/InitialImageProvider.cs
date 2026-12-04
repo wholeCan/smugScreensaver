@@ -89,22 +89,34 @@ namespace andyScreenSaver.windows.Helpers
         {
             try
             {
-                var bi = new BitmapImage();
-                bi.BeginInit();
-                bi.CacheOption = BitmapCacheOption.OnLoad;
-                bi.UriSource = ResolveUri(uri);
-                bi.EndInit();
-                return bi;
+                return LoadBitmap(uri);
             }
             catch
             {
-                var fallback = new BitmapImage();
-                fallback.BeginInit();
-                fallback.CacheOption = BitmapCacheOption.OnLoad;
-                fallback.UriSource = ResolveUri(fallbackResourceUri);
-                fallback.EndInit();
-                return fallback;
+                return LoadBitmap(fallbackResourceUri);
             }
+        }
+
+        private static BitmapImage LoadBitmap(string uri)
+        {
+            var bi = new BitmapImage();
+            bi.BeginInit();
+            bi.CacheOption = BitmapCacheOption.OnLoad;
+            if (uri.StartsWith("/"))
+            {
+                bi.UriSource = ResolveUri(uri);
+                bi.EndInit();
+            }
+            else
+            {
+                using (var fs = File.OpenRead(uri))
+                {
+                    bi.StreamSource = fs;
+                    bi.EndInit();
+                }
+            }
+            bi.Freeze();
+            return bi;
         }
 
         // Disk paths (the smart-start jpg cache) are always rooted filesystem paths, which the

@@ -81,9 +81,13 @@
     <Reference Include="Newtonsoft.Json, Version=13.0.0.0, Culture=neutral, PublicKeyToken=30ad4fe6b2a6aeed, processorArchitecture=MSIL">
       <HintPath>..\packages\Newtonsoft.Json.13.0.3\lib\net45\Newtonsoft.Json.dll</HintPath>
     </Reference>
+    <Reference Include="PresentationCore" />
+    <Reference Include="PresentationFramework" />
     <Reference Include="System" />
     <Reference Include="System.Data" />
     <Reference Include="System.Drawing" />
+    <Reference Include="System.Xaml" />
+    <Reference Include="WindowsBase" />
     <Reference Include="System.Buffers, Version=4.0.3.0, Culture=neutral, PublicKeyToken=cc7b13ffcd2ddd51, processorArchitecture=MSIL">
       <HintPath>..\packages\System.Buffers.4.5.1\lib\net461\System.Buffers.dll</HintPath>
     </Reference>
@@ -114,16 +118,24 @@
     <Reference Include="System.Xml" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="CaptionAndInitialImageTests.cs" />
     <Compile Include="ImageDictionaryCacheTests.cs" />
     <Compile Include="ImageLoaderTests.cs" />
     <Compile Include="ImageSelectionAndQueueTests.cs" />
+    <Compile Include="MouseAndStateServiceTests.cs" />
     <Compile Include="ScheduleExpirationTests.cs" />
     <Compile Include="ShutdownAndCancellationTests.cs" />
+    <Compile Include="TilePlacementAndLayoutTests.cs" />
+    <Compile Include="TileRendererLogicTests.cs" />
     <Compile Include="TrackerAndAuthTests.cs" />
     <Compile Include="UnitTest1.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\andyScreenSaver\andyScreenSaver.csproj">
+      <Project>{0565cf15-0a5f-4e5f-be7c-854b6f77f14a}</Project>
+      <Name>andyScreenSaver</Name>
+    </ProjectReference>
     <ProjectReference Include="..\SMEngine\SMEngine.csproj">
       <Project>{b49c12f4-ef80-4a4c-ab31-50ce91d6c645}</Project>
       <Name>SMEngine</Name>

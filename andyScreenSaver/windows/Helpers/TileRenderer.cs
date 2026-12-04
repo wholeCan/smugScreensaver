@@ -68,7 +68,7 @@ namespace andyScreenSaver.windows.Helpers
             _cellDisplayStartTimes[border] = DateTime.Now;
         }
 
-        private static bool IsTrustedSmugMugUrl(string? url)
+        internal static bool IsTrustedSmugMugUrl(string? url)
         {
             if (string.IsNullOrWhiteSpace(url)) return false;
             try
@@ -102,7 +102,7 @@ namespace andyScreenSaver.windows.Helpers
         // VLC marquee Size is in source video pixels (the filter runs pre-display-scaling).
         // To get a font that appears N display pixels tall, we need N * (sourceHeight / displayedHeight)
         // source pixels, where displayedHeight is the rendered video area in display-pixel space.
-        private static int ComputeMarqueeFontSize(uint videoWidth, uint videoHeight, double cellWidth, double cellHeight)
+        internal static int ComputeMarqueeFontSize(uint videoWidth, uint videoHeight, double cellWidth, double cellHeight)
         {
             if (videoWidth > 0 && videoHeight > 0)
             {
