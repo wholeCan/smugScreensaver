@@ -694,7 +694,8 @@ namespace SMEngine
                         _lastAppName ?? "andyScreenSaver",
                         Dns.GetHostName(),
                         fallbackUser,
-                        _lastLaunchMode);
+                        _lastLaunchMode,
+                        bootedAt: _timeBooted);
                 }
                 catch (Exception ex)
                 {

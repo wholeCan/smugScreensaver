@@ -76,6 +76,7 @@ namespace andyScreenSaver
         private DateTime _lastUpdate = DateTime.Now;
         private Task? _loginTask;
         private int _restartCounter;
+        private int _statsRequestVersion;
         private volatile bool _isShuttingDown;
         private System.Windows.Media.Imaging.BitmapSource? _lastRemovedImageSource = null;
         private (int X, int Y)? _lastRemovedCell = null;
@@ -657,14 +658,33 @@ namespace andyScreenSaver
             }));
         }
 
+        private void RequestStatsRefresh()
+        {
+            var version = Interlocked.Increment(ref _statsRequestVersion);
+            _ = Task.Run(() => ShowStatsIfEnabled(version));
+        }
+
         private void ShowStatsIfEnabled()
         {
+            var version = Interlocked.Increment(ref _statsRequestVersion);
+            ShowStatsIfEnabled(version);
+        }
+
+        private void ShowStatsIfEnabled(int version)
+        {
+            if (_isShuttingDown) return;
+
             if (_stateManager.StatsEnabled && _engine != null && !(_engine.screensaverExpired()))
             {
-                ShowMessage(_engine.getRuntimeStatsInfo(), true);
+                var stats = _engine.getRuntimeStatsInfo();
+                if (Volatile.Read(ref _statsRequestVersion) != version || !_stateManager.StatsEnabled || _isShuttingDown)
+                    return;
+                ShowMessage(stats, true);
             }
             else 
             {
+                if (Volatile.Read(ref _statsRequestVersion) != version || _isShuttingDown)
+                    return;
                 ShowMessage(null, false);
             }
         }
@@ -707,7 +727,7 @@ namespace andyScreenSaver
 
                 case Key.S:
                     _stateManager.ToggleStats();
-                    _ = Task.Run(() => ShowStatsIfEnabled());
+                    RequestStatsRefresh();
                     break;
 
                 case Key.P:
@@ -832,7 +852,7 @@ namespace andyScreenSaver
             }
 
             _stateManager.TogglePause();
-            _ = Task.Run(() => ShowStatsIfEnabled());
+            RequestStatsRefresh();
         }
 
         private void ToggleWindowMode()

@@ -163,16 +163,42 @@ namespace SMEngineUnitTest
         }
 
         [TestMethod]
+        public void TrackerUpdateImageCounter_DoesNotDecreaseAcrossMultipleMonitors()
+        {
+            var tracker = new Tracker(
+                new TrackerDetails { AppName = "unitTestApp", Host = "testHost", Username = "testUser", LaunchMode = "manual" },
+                sendOverride: (e, p, t) => Task.CompletedTask,
+                sendInitialStartupPing: false);
+            try
+            {
+                tracker.UpdateImageCounter(10);
+                tracker.UpdateImageCounter(0);
+                tracker.UpdateImageCounter(5);
+
+                Assert.AreEqual(10, tracker.GetLastImageCounter(), "Lower counter from a second monitor must not overwrite a higher count.");
+
+                tracker.UpdateImageCounter(15);
+                Assert.AreEqual(15, tracker.GetLastImageCounter());
+            }
+            finally
+            {
+                tracker.Dispose();
+            }
+        }
+
+        [TestMethod]
         public void TrackerEarlyShutdown_SendsShutdownPingWhenStartupNeverCompleted()
         {
             int sendCount = 0;
             string capturedPayload = null;
+            var bootedAt = DateTime.Now.AddSeconds(-12);
 
             Tracker.SendEarlyShutdown(
                 appName: "andyScreenSaver",
                 host: "testHost",
                 username: "cachedUser",
                 launchMode: "manual",
+                bootedAt: bootedAt,
                 sendOverride: (endpoint, payload, token) =>
                 {
                     Interlocked.Increment(ref sendCount);
@@ -186,6 +212,7 @@ namespace SMEngineUnitTest
             StringAssert.Contains(capturedPayload, "\"triggeredBy\":\"shutdown\"");
             StringAssert.Contains(capturedPayload, "\"username\":\"cachedUser\"");
             StringAssert.Contains(capturedPayload, "\"startMode\":\"manual\"");
+            Assert.IsFalse(capturedPayload.Contains("\"uptimeSeconds\":0,"), $"Expected real elapsed uptime (~12s), got: {capturedPayload}");
         }
 
         [TestMethod]

@@ -24,6 +24,7 @@ namespace SMEngine
         // Optional overrides for unit testing (avoids real network calls in tests)
         private readonly Func<string, string, CancellationToken, Task>? _sendOverride;
         private readonly string? _endpointOverride;
+        private readonly DateTime? _startTimeOverride;
 
         // Session state used for shutdown
         private string _username, _host, _appname, _launchMode;
@@ -72,10 +73,12 @@ namespace SMEngine
             TrackerDetails details,
             Func<string, string, CancellationToken, Task> sendOverride,
             string endpointOverride = "http://localhost/tracker-test",
-            bool sendInitialStartupPing = true)
+            bool sendInitialStartupPing = true,
+            DateTime? startTimeOverride = null)
         {
             _sendOverride = sendOverride;
             _endpointOverride = endpointOverride;
+            _startTimeOverride = startTimeOverride;
             if (sendInitialStartupPing)
             {
                 Setup(details);
@@ -86,7 +89,8 @@ namespace SMEngine
                 _host = details.Host;
                 _appname = details.AppName;
                 _launchMode = details.LaunchMode;
-                _startTime ??= DateTime.Now;
+                if (!_startTimeOverride.HasValue)
+                    _startTime ??= DateTime.Now;
             }
         }
 
@@ -99,6 +103,7 @@ namespace SMEngine
             string host,
             string username,
             string launchMode,
+            DateTime? bootedAt = null,
             Func<string, string, CancellationToken, Task>? sendOverride = null,
             string? endpointOverride = null)
         {
@@ -113,7 +118,8 @@ namespace SMEngine
                 details,
                 sendOverride: sendOverride,
                 endpointOverride: endpointOverride,
-                sendInitialStartupPing: false);
+                sendInitialStartupPing: false,
+                startTimeOverride: bootedAt);
             earlyTracker.shutdown(0);
             earlyTracker.Dispose();
         }
@@ -160,12 +166,18 @@ namespace SMEngine
         }
 
         /// <summary>
-        /// Updates the image counter for use in weekly statistics.
-        /// Should be called periodically (e.g., when images are displayed).
+        /// Updates the image counter for use in weekly statistics (monotonically non-decreasing
+        /// so multi-monitor engines shutting down with 0 displayed images cannot clobber a higher count).
         /// </summary>
         public void UpdateImageCounter(long imageCounter)
         {
-            _lastImageCounter = imageCounter;
+            long current;
+            do
+            {
+                current = Interlocked.Read(ref _lastImageCounter);
+                if (imageCounter <= current) return;
+            }
+            while (Interlocked.CompareExchange(ref _lastImageCounter, imageCounter, current) != current);
         }
 
         /// <summary>
@@ -174,7 +186,7 @@ namespace SMEngine
         /// </summary>
         public long GetLastImageCounter()
         {
-            return _lastImageCounter;
+            return Interlocked.Read(ref _lastImageCounter);
         }
 
         public void SendTriggeredUpdate()
@@ -238,9 +250,10 @@ namespace SMEngine
                 return;
 
             TrackerNotes notes = null;
-            if (_startTime != default(DateTime))
+            var effectiveStart = _startTimeOverride ?? _startTime;
+            if (effectiveStart.HasValue && effectiveStart.Value != default(DateTime))
             {
-                var uptime = DateTime.Now - _startTime.GetValueOrDefault();
+                var uptime = DateTime.Now - effectiveStart.Value;
                 notes = new TrackerNotes
                 {
                     UptimeSeconds = (long)Math.Max(0, uptime.TotalSeconds),
